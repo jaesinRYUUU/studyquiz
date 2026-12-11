@@ -35,18 +35,78 @@
       const parsed = JSON.parse(localStorage.getItem(OBS_CFG_KEY) || "null");
       if (parsed && typeof parsed === "object") {
         return {
-          vaultName: String(parsed.vaultName || "대학교"),
-          norm: parsed.norm === "NFD" ? "NFD" : "NFC",
-          includeExt: parsed.includeExt !== false,
+          vaultRef: String(parsed.vaultRef || parsed.vaultName || "대학교"),
+          vaultNorm: parsed.vaultNorm === "NFC" ? "NFC" : parsed.vaultNorm === "RAW" ? "RAW" : "NFD",
+          fileNorm: parsed.fileNorm === "NFD" ? "NFD" : "NFC",
+          includeExt: Boolean(parsed.includeExt),
         };
       }
     } catch (_) {}
-    return { vaultName: "대학교", norm: "NFC", includeExt: true };
+    // Default matches macOS iCloud Obsidian vault: folder name is NFD, note paths inside are NFC, without .md
+    return { vaultRef: "대학교", vaultNorm: "NFD", fileNorm: "NFC", includeExt: false };
   }
 
   function saveObsidianPrefs(prefs) {
     state.obsPrefs = prefs;
     try { localStorage.setItem(OBS_CFG_KEY, JSON.stringify(prefs)); } catch (_) {}
+  }
+
+  function buildObsidianUriWith(sourceNote, opts) {
+    if (!sourceNote) return "#";
+    let cleanPath = String(sourceNote).trim().replace(/^\/+/, "");
+    if (opts.includeExt) {
+      if (!cleanPath.toLowerCase().endsWith(".md")) cleanPath += ".md";
+    } else if (cleanPath.toLowerCase().endsWith(".md")) {
+      cleanPath = cleanPath.slice(0, -3);
+    }
+    const fNorm = opts.fileNorm === "NFD" ? "NFD" : "NFC";
+    const encodedFile = encodeURIComponent(cleanPath.normalize(fNorm));
+
+    if (opts.omitVault) {
+      return `obsidian://open?file=${encodedFile}`;
+    }
+
+    let encodedVault;
+    if (opts.vaultNorm === "RAW") {
+      // Exact percent-encoded vault value extracted from iPhone Obsidian's own "Copy Obsidian URL"
+      encodedVault = String(opts.vaultRef || "").trim();
+    } else {
+      const vNorm = opts.vaultNorm === "NFC" ? "NFC" : "NFD";
+      encodedVault = encodeURIComponent(String(opts.vaultRef || "대학교").trim().normalize(vNorm));
+    }
+    return `obsidian://open?vault=${encodedVault}&file=${encodedFile}`;
+  }
+
+  function detectObsidianPrefsFromSampleUrl(sampleUrl) {
+    const raw = String(sampleUrl || "").trim();
+    const qIdx = raw.indexOf("?");
+    if (!raw.startsWith("obsidian://") || qIdx === -1) {
+      throw new Error("obsidian://open?vault=... 형식의 URL을 붙여넣어 주세요.");
+    }
+    const query = raw.slice(qIdx + 1);
+    let rawVault = "";
+    let rawFile = "";
+    for (const part of query.split("&")) {
+      const eq = part.indexOf("=");
+      if (eq === -1) continue;
+      const k = part.slice(0, eq).toLowerCase();
+      const v = part.slice(eq + 1);
+      if (k === "vault") rawVault = v;
+      if (k === "file") rawFile = v;
+    }
+    if (!rawVault) throw new Error("URL에 vault= 값이 없습니다. Obsidian 노트 우측 상단 ⋯ → 'Obsidian URL 복사'로 복사해 주세요.");
+    let decodedFile = "";
+    try { decodedFile = decodeURIComponent(rawFile); } catch (_) { decodedFile = rawFile; }
+    const includeExt = /\.md($|#)/i.test(decodedFile);
+    const fileNorm = decodedFile && decodedFile !== decodedFile.normalize("NFC") && decodedFile === decodedFile.normalize("NFD")
+      ? "NFD"
+      : "NFC";
+    return {
+      vaultRef: rawVault, // Keep exact raw percent-encoded bytes from iPhone Obsidian!
+      vaultNorm: "RAW",
+      fileNorm,
+      includeExt,
+    };
   }
 
   const isMobileDevice =
@@ -151,19 +211,16 @@
   function obsidianUri(sourceNote) {
     if (!sourceNote) return "#";
     const prefs = state.obsPrefs || loadObsidianPrefs();
-    const normMode = prefs.norm === "NFD" ? "NFD" : "NFC";
-    let cleanPath = String(sourceNote).trim().replace(/^\/+/, "");
-    if (prefs.includeExt) {
-      if (!cleanPath.toLowerCase().endsWith(".md")) cleanPath += ".md";
-    } else if (cleanPath.toLowerCase().endsWith(".md")) {
-      cleanPath = cleanPath.slice(0, -3);
+    // Desktop local Mac hub uses exact resolved vaultId automatically
+    if (!isMobileDevice && state.runtimeMode === "local" && state.vaultId) {
+      return buildObsidianUriWith(sourceNote, {
+        vaultRef: state.vaultId,
+        vaultNorm: "RAW",
+        fileNorm: "NFC",
+        includeExt: false,
+      });
     }
-    const normalizedPath = cleanPath.normalize(normMode);
-    const customVault = (prefs.vaultName || state.vaultName || "대학교").trim();
-    const vaultRef = (isMobileDevice || state.runtimeMode === "cloud" || !state.vaultId)
-      ? customVault.normalize(normMode)
-      : state.vaultId;
-    return `obsidian://open?vault=${encodeURIComponent(vaultRef)}&file=${encodeURIComponent(normalizedPath)}`;
+    return buildObsidianUriWith(sourceNote, prefs);
   }
 
   function mediaUrl(image, sourceNote) {
@@ -1658,35 +1715,59 @@
         </div>
 
         <div class="setup-card">
-          <h3>Obsidian 원문 링크 설정</h3>
+          <h3>Obsidian 원문 링크 설정 (아이폰 100% 맞춤)</h3>
           <p class="setup-sub" style="margin-bottom:10px;">
-            아이폰에서 'Obsidian 원문' 버튼을 눌렀을 때 다른 문서가 열리거나 찾지 못하면 아래 설정을 조정해 보세요.
+            아이폰 Obsidian 앱에서 아무 노트나 열고 <strong>⋯ → Obsidian URL 복사</strong>를 누른 뒤 아래에 한 번 붙여넣으면, 아이폰 전용 볼트 ID·인코딩을 자동으로 추출해 100% 정확하게 열립니다.
           </p>
           ${(() => {
             const op = state.obsPrefs || loadObsidianPrefs();
             const sampleNote = state.sets[0]?.source_note || "PSY/통합/30. 해리장애.md";
+            let displayVault = op.vaultRef;
+            if (op.vaultNorm === "RAW") {
+              try { displayVault = decodeURIComponent(op.vaultRef) + " (자동감지)"; } catch (_) {}
+            }
+            const t1 = buildObsidianUriWith(sampleNote, { vaultRef: "대학교", vaultNorm: "NFD", fileNorm: "NFC", includeExt: false });
+            const t2 = buildObsidianUriWith(sampleNote, { vaultRef: "대학교", vaultNorm: "NFD", fileNorm: "NFC", includeExt: true });
+            const t3 = buildObsidianUriWith(sampleNote, { vaultRef: "대학교", vaultNorm: "NFC", fileNorm: "NFC", includeExt: false });
+            const t4 = buildObsidianUriWith(sampleNote, { vaultRef: "대학교", vaultNorm: "NFD", fileNorm: "NFD", includeExt: false });
             return `
               <div class="field-group">
-                <label class="form-label" for="obsVaultInput">아이폰 Obsidian 볼트 이름</label>
-                <input id="obsVaultInput" class="field-input" type="text" value="${esc(op.vaultName)}" placeholder="대학교" />
-              </div>
-              <div class="field-group">
-                <span class="form-label">파일 경로 형식</span>
-                <div class="toggle-grid cols-2">
-                  <button class="toggle-pill ${op.includeExt ? "is-active" : ""}" data-obs-ext="1" type="button">.md 포함 (권장 · 정확 경로)</button>
-                  <button class="toggle-pill ${!op.includeExt ? "is-active" : ""}" data-obs-ext="0" type="button">.md 생략</button>
+                <label class="form-label" for="obsSampleUrlInput">방법 A (가장 확실) · 아이폰 Obsidian URL 붙여넣기</label>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <input id="obsSampleUrlInput" class="field-input" style="flex:1;min-width:180px;" type="url" placeholder="obsidian://open?vault=...&file=..." autocomplete="off" />
+                  <button id="detectObsUrlBtn" class="btn btn-primary btn-sm" type="button">자동 인식 저장</button>
                 </div>
               </div>
-              <div class="field-group">
-                <span class="form-label">한글 인코딩 (iCloud 동기화용)</span>
-                <div class="toggle-grid cols-2">
-                  <button class="toggle-pill ${op.norm === "NFC" ? "is-active" : ""}" data-obs-norm="NFC" type="button">NFC (기본)</button>
-                  <button class="toggle-pill ${op.norm === "NFD" ? "is-active" : ""}" data-obs-norm="NFD" type="button">NFD (Mac iCloud 호환)</button>
+
+              <div class="kv-box" style="margin-bottom:12px;">
+                <span class="kv-label">현재 적용 중인 방식</span>
+                <span class="kv-val" style="font-size:13px;">볼트: ${esc(displayVault)} · 볼트=${esc(op.vaultNorm)} / 파일=${esc(op.fileNorm)} / ${op.includeExt ? ".md 포함" : ".md 생략"}</span>
+              </div>
+
+              <div class="field-group" style="margin-bottom:10px;">
+                <span class="form-label">방법 B · 바로 눌러서 열리는 조합 확인 (Obsidian 앱을 백그라운드에 띄워둔 채 테스트)</span>
+                <div style="display:flex;flex-direction:column;gap:6px;">
+                  <div style="display:flex;gap:6px;">
+                    <a class="btn btn-obs btn-sm" style="flex:1;" href="${esc(t1)}">테스트 1: 볼트 NFD + 파일 NFC ↗</a>
+                    <button class="btn btn-outline btn-sm" data-obs-preset="1" type="button">이걸로 저장</button>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <a class="btn btn-obs btn-sm" style="flex:1;" href="${esc(t2)}">테스트 2: 볼트 NFD + 파일 NFC(.md) ↗</a>
+                    <button class="btn btn-outline btn-sm" data-obs-preset="2" type="button">이걸로 저장</button>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <a class="btn btn-obs btn-sm" style="flex:1;" href="${esc(t3)}">테스트 3: 볼트 NFC + 파일 NFC ↗</a>
+                    <button class="btn btn-outline btn-sm" data-obs-preset="3" type="button">이걸로 저장</button>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <a class="btn btn-obs btn-sm" style="flex:1;" href="${esc(t4)}">테스트 4: 볼트 NFD + 파일 NFD ↗</a>
+                    <button class="btn btn-outline btn-sm" data-obs-preset="4" type="button">이걸로 저장</button>
+                  </div>
                 </div>
               </div>
+
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button id="saveObsPrefsBtn" class="btn btn-primary btn-sm" type="button">설정 저장</button>
-                <a id="testObsLinkBtn" class="btn btn-obs btn-sm" href="${esc(obsidianUri(sampleNote))}">첫 단원 원문 열기 테스트 ↗</a>
+                <a id="testObsLinkBtn" class="btn btn-primary btn-sm" href="${esc(obsidianUri(sampleNote))}">현재 설정으로 첫 단원 열기 ↗</a>
               </div>
             `;
           })()}
@@ -1716,27 +1797,32 @@
 
     $("#offlinePackBtn", root)?.addEventListener("click", downloadAllForOffline);
 
-    $$("[data-obs-ext]", root).forEach((b) =>
-      b.addEventListener("click", () => {
-        const cur = state.obsPrefs || loadObsidianPrefs();
-        saveObsidianPrefs({ ...cur, includeExt: b.dataset.obsExt === "1" });
+    $("#detectObsUrlBtn", root)?.addEventListener("click", () => {
+      try {
+        const detected = detectObsidianPrefsFromSampleUrl($("#obsSampleUrlInput", root)?.value || "");
+        saveObsidianPrefs(detected);
+        showToast("아이폰 Obsidian 볼트 정보를 자동 인식해 저장했습니다! 바로 테스트해 보세요.", 3600);
         render();
-      })
-    );
-    $$("[data-obs-norm]", root).forEach((b) =>
-      b.addEventListener("click", () => {
-        const cur = state.obsPrefs || loadObsidianPrefs();
-        saveObsidianPrefs({ ...cur, norm: b.dataset.obsNorm === "NFD" ? "NFD" : "NFC" });
-        render();
-      })
-    );
-    $("#saveObsPrefsBtn", root)?.addEventListener("click", () => {
-      const cur = state.obsPrefs || loadObsidianPrefs();
-      const vname = ($("#obsVaultInput", root)?.value || "대학교").trim() || "대학교";
-      saveObsidianPrefs({ ...cur, vaultName: vname });
-      showToast("Obsidian 원문 링크 설정을 저장했습니다.", 2400);
-      render();
+      } catch (err) {
+        showToast(esc(err.message), 4000);
+      }
     });
+    $$("[data-obs-preset]", root).forEach((b) =>
+      b.addEventListener("click", () => {
+        const p = b.dataset.obsPreset;
+        const map = {
+          "1": { vaultRef: "대학교", vaultNorm: "NFD", fileNorm: "NFC", includeExt: false },
+          "2": { vaultRef: "대학교", vaultNorm: "NFD", fileNorm: "NFC", includeExt: true },
+          "3": { vaultRef: "대학교", vaultNorm: "NFC", fileNorm: "NFC", includeExt: false },
+          "4": { vaultRef: "대학교", vaultNorm: "NFD", fileNorm: "NFD", includeExt: false },
+        };
+        if (map[p]) {
+          saveObsidianPrefs(map[p]);
+          showToast(`테스트 ${p} 방식으로 저장했습니다!`, 2500);
+          render();
+        }
+      })
+    );
 
     $("#copyConnectCodeBtn", root)?.addEventListener("click", async () => {
       const code = encodeConnectCode(state.cloudCfg.apiUrl, state.cloudCfg.token);
