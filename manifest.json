@@ -1,0 +1,26 @@
+{
+  "name": "StudyQuiz — 3단계 의학 학습 퀴즈",
+  "short_name": "StudyQuiz",
+  "description": "Obsidian 정리본 기반 3단계 의학 학습 퀴즈 & 오프라인 SRS 복습 앱",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f4f7fa",
+  "theme_color": "#0d5e82",
+  "lang": "ko",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
