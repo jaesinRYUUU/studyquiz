@@ -1,14 +1,14 @@
-/* StudyQuiz PWA Service Worker — Relative-path safe (Local & GitHub Pages) */
-const CACHE_NAME = "studyquiz-shell-v1";
+/* StudyQuiz PWA Service Worker v2 — Relative-path safe (Local & GitHub Pages) */
+const CACHE_NAME = "studyquiz-shell-v2";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
-  "./styles.css",
-  "./app.js",
-  "./manifest.json",
-  "./icons/icon-192.png",
-  "./icons/icon-512.png",
-  "./icons/apple-touch-icon.png",
+  "./styles.css?v=2",
+  "./app.js?v=2",
+  "./manifest.json?v=2",
+  "./icons/icon-192.png?v=2",
+  "./icons/icon-512.png?v=2",
+  "./icons/apple-touch-icon.png?v=2",
 ];
 
 self.addEventListener("install", (event) => {
@@ -33,11 +33,9 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
 
   const url = new URL(req.url);
-  // Never intercept cross-origin API calls (Google Apps Script) or local /api/ endpoints
   if (url.origin !== self.location.origin) return;
   if (url.pathname.includes("/api/")) return;
 
-  // Network-first for App Shell so updates arrive promptly online, with full offline cache fallback
   event.respondWith(
     fetch(req)
       .then((res) => {

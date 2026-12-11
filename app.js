@@ -28,6 +28,26 @@
 
   const SRS_INTERVALS = [0, 1, 3, 7, 14, 30];
   const CLOUD_CFG_KEY = "sq_cloud_cfg_v1";
+  const OBS_CFG_KEY = "sq_obsidian_cfg_v1";
+
+  function loadObsidianPrefs() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(OBS_CFG_KEY) || "null");
+      if (parsed && typeof parsed === "object") {
+        return {
+          vaultName: String(parsed.vaultName || "대학교"),
+          norm: parsed.norm === "NFD" ? "NFD" : "NFC",
+          includeExt: parsed.includeExt !== false,
+        };
+      }
+    } catch (_) {}
+    return { vaultName: "대학교", norm: "NFC", includeExt: true };
+  }
+
+  function saveObsidianPrefs(prefs) {
+    state.obsPrefs = prefs;
+    try { localStorage.setItem(OBS_CFG_KEY, JSON.stringify(prefs)); } catch (_) {}
+  }
 
   const isMobileDevice =
     /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
@@ -54,6 +74,7 @@
     view: "dashboard", // dashboard | review | wrong | sync | quiz | summary
     vaultName: "대학교",
     vaultId: "",
+    obsPrefs: null,
     sets: [],          // summaries
     setCache: {},      // set_id -> full set JSON
     progress: { version: 1, items: {}, sessions: { active: null, history: [] }, settings: {} },
@@ -129,12 +150,20 @@
 
   function obsidianUri(sourceNote) {
     if (!sourceNote) return "#";
-    const noExt = (sourceNote.endsWith(".md") ? sourceNote.slice(0, -3) : sourceNote).normalize("NFC");
-    // Mobile Obsidian uses vault name ("대학교"), Desktop Mac can use exact vaultId
+    const prefs = state.obsPrefs || loadObsidianPrefs();
+    const normMode = prefs.norm === "NFD" ? "NFD" : "NFC";
+    let cleanPath = String(sourceNote).trim().replace(/^\/+/, "");
+    if (prefs.includeExt) {
+      if (!cleanPath.toLowerCase().endsWith(".md")) cleanPath += ".md";
+    } else if (cleanPath.toLowerCase().endsWith(".md")) {
+      cleanPath = cleanPath.slice(0, -3);
+    }
+    const normalizedPath = cleanPath.normalize(normMode);
+    const customVault = (prefs.vaultName || state.vaultName || "대학교").trim();
     const vaultRef = (isMobileDevice || state.runtimeMode === "cloud" || !state.vaultId)
-      ? state.vaultName
+      ? customVault.normalize(normMode)
       : state.vaultId;
-    return `obsidian://open?vault=${encodeURIComponent(vaultRef)}&file=${encodeURIComponent(noExt)}`;
+    return `obsidian://open?vault=${encodeURIComponent(vaultRef)}&file=${encodeURIComponent(normalizedPath)}`;
   }
 
   function mediaUrl(image, sourceNote) {
@@ -171,7 +200,7 @@
     document.documentElement.setAttribute("data-theme", t);
     localStorage.setItem("sq_theme", t);
     const meta = $("#themeColorMeta");
-    if (meta) meta.setAttribute("content", t === "dark" ? "#121c29" : "#0d5e82");
+    if (meta) meta.setAttribute("content", t === "dark" ? "#131c19" : "#11302a");
   }
 
   function showToast(html, duration = 4200) {
@@ -186,16 +215,18 @@
 
   /* ---------- Connect Code Encoder / Decoder ---------- */
   function decodeConnectCode(rawInput) {
-    let s = String(rawInput ?? "").trim();
+    let s = String(rawInput ?? "").replace(/\s+/g, "").trim();
     if (!s) throw new Error("연결 코드를 입력하세요.");
-    // Support full URL with #connect=... as well
     const hashIdx = s.indexOf("#connect=");
     if (hashIdx !== -1) {
       s = s.slice(hashIdx + "#connect=".length).split("&")[0];
-    } else if (s.startsWith("SQ1:")) {
-      s = s.slice(4);
     }
-    const b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+    const sqIdx = s.indexOf("SQ1:");
+    if (sqIdx !== -1) {
+      s = s.slice(sqIdx + 4);
+    }
+    const b64 = s.replace(/-/g, "+").replace(/_/g, "/").replace(/[^A-Za-z0-9+/=]/g, "");
+    if (!b64) throw new Error("유효한 연결 코드가 아닙니다.");
     const pad = b64.length % 4 ? "=".repeat(4 - (b64.length % 4)) : "";
     const bin = atob(b64 + pad);
     const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
@@ -981,12 +1012,6 @@
     setBadge("#navSyncBadge", state.outboxCount);
     setBadge("#mobSyncBadge", state.outboxCount);
 
-    const resumeBtn = $("#resumeBannerBtn");
-    if (resumeBtn) {
-      const hasActive = Boolean(state.progress.sessions?.active?.items?.length);
-      resumeBtn.hidden = !hasActive || state.view === "quiz" || (state.runtimeMode === "cloud" && !state.cloudCfg);
-    }
-
     const mobBar = $("#mobileTabbar");
     if (mobBar) {
       mobBar.hidden = state.view === "quiz";
@@ -1000,19 +1025,19 @@
         pill.hidden = false;
         if (!state.cloudCfg) {
           pill.classList.add("is-offline");
-          pillTxt.textContent = "Drive 미연결";
+          pillTxt.textContent = "미연결";
         } else if (state.syncBusy || state.offlineDownload?.active) {
           pill.classList.add("is-syncing");
           pillTxt.textContent = "동기화 중";
         } else if (!state.online) {
           pill.classList.add("is-offline");
-          pillTxt.textContent = state.outboxCount > 0 ? `오프라인 (${state.outboxCount})` : "오프라인";
+          pillTxt.textContent = state.outboxCount > 0 ? `오프라인(${state.outboxCount})` : "오프라인";
         } else if (state.outboxCount > 0) {
           pill.classList.add("is-pending");
           pillTxt.textContent = `대기 ${state.outboxCount}`;
         } else {
           pill.classList.add("is-online");
-          pillTxt.textContent = "Drive 연결됨";
+          pillTxt.textContent = "연결됨";
         }
       } else if (state.localCloudInfo?.configured) {
         pill.hidden = false;
@@ -1633,6 +1658,41 @@
         </div>
 
         <div class="setup-card">
+          <h3>Obsidian 원문 링크 설정</h3>
+          <p class="setup-sub" style="margin-bottom:10px;">
+            아이폰에서 'Obsidian 원문' 버튼을 눌렀을 때 다른 문서가 열리거나 찾지 못하면 아래 설정을 조정해 보세요.
+          </p>
+          ${(() => {
+            const op = state.obsPrefs || loadObsidianPrefs();
+            const sampleNote = state.sets[0]?.source_note || "PSY/통합/30. 해리장애.md";
+            return `
+              <div class="field-group">
+                <label class="form-label" for="obsVaultInput">아이폰 Obsidian 볼트 이름</label>
+                <input id="obsVaultInput" class="field-input" type="text" value="${esc(op.vaultName)}" placeholder="대학교" />
+              </div>
+              <div class="field-group">
+                <span class="form-label">파일 경로 형식</span>
+                <div class="toggle-grid cols-2">
+                  <button class="toggle-pill ${op.includeExt ? "is-active" : ""}" data-obs-ext="1" type="button">.md 포함 (권장 · 정확 경로)</button>
+                  <button class="toggle-pill ${!op.includeExt ? "is-active" : ""}" data-obs-ext="0" type="button">.md 생략</button>
+                </div>
+              </div>
+              <div class="field-group">
+                <span class="form-label">한글 인코딩 (iCloud 동기화용)</span>
+                <div class="toggle-grid cols-2">
+                  <button class="toggle-pill ${op.norm === "NFC" ? "is-active" : ""}" data-obs-norm="NFC" type="button">NFC (기본)</button>
+                  <button class="toggle-pill ${op.norm === "NFD" ? "is-active" : ""}" data-obs-norm="NFD" type="button">NFD (Mac iCloud 호환)</button>
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button id="saveObsPrefsBtn" class="btn btn-primary btn-sm" type="button">설정 저장</button>
+                <a id="testObsLinkBtn" class="btn btn-obs btn-sm" href="${esc(obsidianUri(sampleNote))}">첫 단원 원문 열기 테스트 ↗</a>
+              </div>
+            `;
+          })()}
+        </div>
+
+        <div class="setup-card">
           <h3>기기 관리 & 백업</h3>
           <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
             <button id="copyConnectCodeBtn" class="btn btn-outline btn-sm" type="button">연결 코드 복사 (다른 기기용)</button>
@@ -1655,6 +1715,28 @@
     });
 
     $("#offlinePackBtn", root)?.addEventListener("click", downloadAllForOffline);
+
+    $$("[data-obs-ext]", root).forEach((b) =>
+      b.addEventListener("click", () => {
+        const cur = state.obsPrefs || loadObsidianPrefs();
+        saveObsidianPrefs({ ...cur, includeExt: b.dataset.obsExt === "1" });
+        render();
+      })
+    );
+    $$("[data-obs-norm]", root).forEach((b) =>
+      b.addEventListener("click", () => {
+        const cur = state.obsPrefs || loadObsidianPrefs();
+        saveObsidianPrefs({ ...cur, norm: b.dataset.obsNorm === "NFD" ? "NFD" : "NFC" });
+        render();
+      })
+    );
+    $("#saveObsPrefsBtn", root)?.addEventListener("click", () => {
+      const cur = state.obsPrefs || loadObsidianPrefs();
+      const vname = ($("#obsVaultInput", root)?.value || "대학교").trim() || "대학교";
+      saveObsidianPrefs({ ...cur, vaultName: vname });
+      showToast("Obsidian 원문 링크 설정을 저장했습니다.", 2400);
+      render();
+    });
 
     $("#copyConnectCodeBtn", root)?.addEventListener("click", async () => {
       const code = encodeConnectCode(state.cloudCfg.apiUrl, state.cloudCfg.token);
@@ -1751,42 +1833,61 @@
       ? state.sets.filter((s) => !state.cachedSetIds.has(s.set_id)).length
       : 0;
 
+    const activeSaved = state.progress.sessions?.active;
+    const hasActiveSaved = Boolean(activeSaved?.items?.length);
+
     root.innerHTML = `
+      <header class="compendium-masthead">
+        <div class="masthead-left">
+          <div class="doc-kicker">MEDICAL CLERKSHIP QUIZ COMPENDIUM</div>
+          <h1 class="doc-title">StudyQuiz 통합 문항 은행</h1>
+          <p class="doc-subtitle">${state.sets.length}개 정리본 · ${subjects.length - 1}개 과목 · 1단계 기초 → 2단계 임상 증례 → 3단계 백지 인출</p>
+        </div>
+        <div class="masthead-stats">
+          <div class="mstat">
+            <span class="mstat-num">${totalQ}</span>
+            <span class="mstat-lbl">누적 문항</span>
+          </div>
+          <div class="mstat">
+            <span class="mstat-num is-emerald">${overallPct}%</span>
+            <span class="mstat-lbl">마스터리</span>
+          </div>
+          <div class="mstat">
+            <span class="mstat-num">${totalDue}</span>
+            <span class="mstat-lbl">오늘 복습</span>
+          </div>
+          <div class="mstat">
+            <span class="mstat-num is-accent">${totalWrong}</span>
+            <span class="mstat-lbl">누적 오답</span>
+          </div>
+        </div>
+      </header>
+
+      ${hasActiveSaved ? `
+        <div class="resume-strip">
+          <div class="resume-strip-meta">
+            <span class="resume-strip-kicker">IN-PROGRESS SESSION</span>
+            <span class="resume-strip-title">${esc(activeSaved.title || "진행 중인 학습")} · ${(activeSaved.index || 0) + 1} / ${activeSaved.items.length}문항</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            <button id="dashResumeBtn" class="btn btn-primary btn-sm" type="button">이어 풀기 →</button>
+            <button id="dashDiscardResumeBtn" class="btn btn-outline btn-sm" type="button">닫기</button>
+          </div>
+        </div>
+      ` : ""}
+
       ${state.runtimeMode === "cloud" && (!state.online || uncachedCnt > 0) ? `
         <div class="offline-banner ${!state.online ? "is-offline" : ""}">
-          <div style="font-size:13.5px;">
+          <div style="font-size:13px;">
             ${!state.online
               ? `<strong>오프라인 모드</strong> · 캐시된 단원은 바로 풀 수 있고, 풀이 기록(${state.outboxCount}건 대기)은 온라인 복귀 시 자동 동기화됩니다.`
-              : `<strong>오프라인 준비:</strong> 아직 기기에 저장되지 않은 단원이 ${uncachedCnt}개 있습니다. 미리 내려받으면 지하철·비행기 모드에서도 풀 수 있어요.`}
+              : `<strong>오프라인 준비:</strong> 기기에 미저장된 단원 ${uncachedCnt}개 — 미리 내려받으면 비행기 모드에서도 풀 수 있습니다.`}
           </div>
           ${state.online && uncachedCnt > 0
             ? `<button id="dashOfflineSaveBtn" class="btn btn-primary btn-sm" type="button">오프라인 전체 저장</button>`
             : ""}
         </div>
       ` : ""}
-
-      <section class="kpi-strip">
-        <div class="kpi-card">
-          <span class="kpi-label">누적 문항 은행</span>
-          <span class="kpi-value">${totalQ}<small style="font-size:13px;font-weight:500;color:var(--ink-3)"> 문항</small></span>
-          <span class="kpi-sub">${state.sets.length}개 정리본 · ${subjects.length - 1}개 과목</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">전체 마스터리</span>
-          <span class="kpi-value">${overallPct}%</span>
-          <span class="kpi-sub">${totalMastered} / ${totalQ} 문항 최근 정답</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">오늘의 SRS 복습</span>
-          <span class="kpi-value" style="color:var(--primary)">${totalDue}</span>
-          <span class="kpi-sub">복습 시기가 도래한 문항</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">누적 오답·취약</span>
-          <span class="kpi-value" style="color:var(--wrong)">${totalWrong}</span>
-          <span class="kpi-sub">오답은행 집중 복습 대상</span>
-        </div>
-      </section>
 
       <div class="dashboard-grid">
         <div>
@@ -1935,6 +2036,13 @@
         </aside>
       </div>
     `;
+
+    $("#dashResumeBtn", root)?.addEventListener("click", resumeSavedSession);
+    $("#dashDiscardResumeBtn", root)?.addEventListener("click", async () => {
+      state.progress.sessions.active = null;
+      await persistProgressSession({ active: null });
+      render();
+    });
 
     $("#dashOfflineSaveBtn", root)?.addEventListener("click", () => {
       state.view = "sync";
@@ -2294,20 +2402,20 @@
     root.innerHTML = `
       <div class="quiz-shell" id="quizSwipeArea">
         <div class="quiz-header">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="quiz-header-row">
             <button id="exitQuizBtn" class="btn btn-outline btn-sm" type="button">← 나가기</button>
-            <strong style="font-size:15px;">${esc(quiz.title)}</strong>
-            <span class="pill pill-neutral">${quiz.mode === "exam" ? "시험" : "학습"}</span>
+            <div style="display:flex;align-items:center;gap:6px;margin-left:auto;">
+              <span class="pill pill-neutral">${quiz.mode === "exam" ? "시험" : "학습"}</span>
+              <span id="quizTimer" class="pill pill-neutral mono">${formatDuration(quiz.elapsedSec)}</span>
+              <button id="toggleNavBtn" class="btn btn-outline btn-sm tabular" type="button">
+                ${idx + 1} / ${total} ▾
+              </button>
+              ${quiz.mode === "exam" && !quiz.examSubmitted
+                ? `<button id="submitExamBtn" class="btn btn-primary btn-sm" type="button">제출</button>`
+                : ""}
+            </div>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;">
-            <span id="quizTimer" class="pill pill-neutral mono">${formatDuration(quiz.elapsedSec)}</span>
-            <button id="toggleNavBtn" class="btn btn-outline btn-sm tabular" type="button">
-              ${idx + 1} / ${total} ▾
-            </button>
-            ${quiz.mode === "exam" && !quiz.examSubmitted
-              ? `<button id="submitExamBtn" class="btn btn-primary btn-sm" type="button">제출</button>`
-              : ""}
-          </div>
+          <div class="quiz-header-title">${esc(quiz.title)}</div>
         </div>
 
         <div class="quiz-progress-bar"><div class="quiz-progress-fill" style="width:${pct}%"></div></div>
@@ -2334,12 +2442,15 @@
         <article class="question-card">
           <div class="question-meta">
             <div class="question-meta-left">
-              <span class="pill pill-s${q.stage}">${STAGE_NAMES[q.stage]}</span>
-              <span class="pill pill-neutral">${esc(TYPE_LABELS[q.type] || q.type)}</span>
+              <div class="q-head-line">
+                <span class="q-num-mark">Q${String(idx + 1).padStart(2, "0")}</span>
+                <span class="pill pill-s${q.stage}">${STAGE_NAMES[q.stage]}</span>
+                <span class="pill pill-neutral">${esc(TYPE_LABELS[q.type] || q.type)}</span>
+              </div>
               <span class="section-crumb">${esc(item.set_title)} › ${esc(q.source_section)}</span>
             </div>
             <button id="bookmarkBtn" class="bookmark-btn ${progItem.bookmarked ? "is-active" : ""}" type="button">
-              ${progItem.bookmarked ? "★ 북마크됨" : "☆ 북마크"}
+              ${progItem.bookmarked ? "★ 북마크" : "☆ 북마크"}
             </button>
           </div>
 
@@ -2517,8 +2628,15 @@
   function renderExplanationPanel(q, item, ans, progItem) {
     const expl = q.explanation || {};
     const crat = expl.choice_rationales;
+    const keyAnsText = q.type !== "essay" ? formatCorrectAnswerText(q) : "";
     return `
       <section class="explanation-box">
+        ${keyAnsText ? `
+          <div class="ans-box">
+            <div class="ans-cat">KEY ANSWER · 정답</div>
+            <div class="ans-main">${esc(keyAnsText)}</div>
+          </div>` : ""}
+
         <div class="expl-section">
           <h4>핵심 해설</h4>
           <p>${esc(expl.core_rationale || "")}</p>
@@ -2543,14 +2661,25 @@
 
         ${expl.extra_note ? `
           <div class="extra-note-box">
-            <div class="extra-badge">정리본 외 보강 (국시·교과서 확장)</div>
+            <span class="extra-badge">정리본 외 보강 · 국시·교과서 확장</span>
             <div>${esc(expl.extra_note)}</div>
+          </div>` : ""}
+
+        ${item.source_note ? `
+          <div class="obs-box">
+            <div class="obs-header">
+              <span class="obs-badge">OBSIDIAN</span>
+              <span class="obs-sub">${esc(q.source_section || "정리본 원문")}</span>
+            </div>
+            <a class="obs-item" href="${esc(obsidianUri(item.source_note))}">
+              <span>${esc(item.source_note.replace(/\.md$/, ""))}</span>
+              <span style="flex-shrink:0;">열기 ↗</span>
+            </a>
           </div>` : ""}
 
         <div class="memo-row">
           <input id="memoInput" class="memo-input" type="text" placeholder="이 문항에 대한 나만의 암기 팁·메모 저장..." value="${esc(progItem.note || "")}" />
           <button id="saveMemoBtn" class="btn btn-outline btn-sm" type="button">메모 저장</button>
-          <a class="btn btn-subtle btn-sm" href="${esc(obsidianUri(item.source_note))}">Obsidian 원문</a>
         </div>
       </section>`;
   }
@@ -3078,6 +3207,7 @@
 
   /* ---------- Boot Sequence ---------- */
   async function boot() {
+    state.obsPrefs = loadObsidianPrefs();
     applyTheme(localStorage.getItem("sq_theme") || "light");
 
     // Detect #connect=... hash (URL fragments are NEVER sent to GitHub Pages servers!)
