@@ -27,8 +27,10 @@
   };
 
   const SRS_INTERVALS = [0, 1, 3, 7, 14, 30];
+  const MAX_SAVED_SESSIONS = 5;
   const CLOUD_CFG_KEY = "sq_cloud_cfg_v1";
   const OBS_CFG_KEY = "sq_obsidian_cfg_v1";
+  const UNIT_VIEW_KEY = "sq_unit_view_v1";
 
   function loadObsidianPrefs() {
     try {
@@ -140,6 +142,9 @@
     progress: { version: 1, items: {}, sessions: { active: null, history: [] }, settings: {} },
     filterSubject: "ALL",
     searchQuery: "",
+    unitViewMode: localStorage.getItem(UNIT_VIEW_KEY) || "compact", // "compact" | "detail"
+    expandedUnitIds: new Set(),
+    sessionsCollapsed: false,
     selectedSetIds: new Set(),
     composer: {
       stages: new Set([1, 2, 3]),
@@ -185,6 +190,80 @@
   function makeOpId() {
     if (window.crypto?.randomUUID) return window.crypto.randomUUID();
     return "op_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10);
+  }
+
+  function makeSessionId() {
+    return "sess_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
+  }
+
+  function countAnsweredInSession(answersObj) {
+    if (!answersObj || typeof answersObj !== "object") return 0;
+    let cnt = 0;
+    for (const a of Object.values(answersObj)) {
+      if (a && (a.result || (a.userAnswer !== undefined && a.userAnswer !== ""))) cnt++;
+    }
+    return cnt;
+  }
+
+  function mergeSavedSessionsLists(listA, listB, delIdsA, delIdsB) {
+    const delIds = [...new Set([...(delIdsA || []), ...(delIdsB || [])].filter(Boolean).map(String))].slice(-40);
+    const delSet = new Set(delIds);
+    const byId = new Map();
+    for (const s of [...(listA || []), ...(listB || [])]) {
+      if (!s || typeof s !== "object" || !Array.isArray(s.items) || !s.items.length) continue;
+      const id = String(s.id || "");
+      if (!id || delSet.has(id)) continue;
+      const prev = byId.get(id);
+      const tsNew = String(s.updated_at || s.created_at || "");
+      const tsPrev = String(prev?.updated_at || prev?.created_at || "");
+      if (!prev || tsNew >= tsPrev) byId.set(id, s);
+    }
+    const merged = [...byId.values()]
+      .sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")))
+      .slice(0, MAX_SAVED_SESSIONS);
+    return { saved_sessions: merged, deleted_session_ids: delIds };
+  }
+
+  function getSavedSessions() {
+    if (!state.progress.settings) state.progress.settings = {};
+    const list = Array.isArray(state.progress.settings.saved_sessions)
+      ? state.progress.settings.saved_sessions.filter((s) => s && Array.isArray(s.items) && s.items.length)
+      : [];
+    const delSet = new Set((state.progress.settings.deleted_session_ids || []).map(String));
+
+    // Migrate legacy single active session if not already in saved_sessions
+    const legacy = state.progress.sessions?.active;
+    if (legacy && Array.isArray(legacy.items) && legacy.items.length) {
+      const lid = String(legacy.id || "sess_legacy_active");
+      if (!delSet.has(lid) && !list.some((s) => s.id === lid)) {
+        list.unshift({
+          ...legacy,
+          id: lid,
+          answeredCount: legacy.answeredCount ?? countAnsweredInSession(legacy.answers),
+          completed: Boolean(legacy.completed),
+          updated_at: legacy.updated_at || nowKstIso(),
+          created_at: legacy.created_at || legacy.updated_at || nowKstIso(),
+        });
+      }
+    }
+    return list
+      .filter((s) => !delSet.has(String(s.id || "")))
+      .sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")))
+      .slice(0, MAX_SAVED_SESSIONS);
+  }
+
+  function mergeIncomingProgressSessions(remoteProg) {
+    if (!remoteProg || typeof remoteProg !== "object") return remoteProg;
+    const localSet = state.progress?.settings || {};
+    const remSet = remoteProg.settings || {};
+    const { saved_sessions, deleted_session_ids } = mergeSavedSessionsLists(
+      localSet.saved_sessions,
+      remSet.saved_sessions,
+      localSet.deleted_session_ids,
+      remSet.deleted_session_ids
+    );
+    remoteProg.settings = { ...remSet, saved_sessions, deleted_session_ids };
+    return remoteProg;
   }
 
   function basename(pathStr) {
@@ -572,8 +651,8 @@
       const acked = res.applied || ops.map((o) => o.op_id);
       await idb.deleteOutbox(acked);
       if (res.progress) {
-        state.progress = res.progress;
-        await idb.setMeta("progress", res.progress);
+        state.progress = mergeIncomingProgressSessions(res.progress);
+        await idb.setMeta("progress", state.progress);
       }
       state.lastSyncAt = nowKstIso();
       await idb.setMeta("last_sync_at", state.lastSyncAt);
@@ -832,7 +911,7 @@
       state.sets = boot.sets || [];
       state.vaultName = boot.vault_name || "대학교";
       state.vaultId = "";
-      if (boot.progress) state.progress = boot.progress;
+      if (boot.progress) state.progress = mergeIncomingProgressSessions(boot.progress);
       state.lastSyncAt = nowKstIso();
 
       await Promise.all([
@@ -1413,6 +1492,7 @@
     }
 
     beginQuizSession({
+      id: makeSessionId(),
       title: title || (loadedSets.length === 1 ? loadedSets[0].title : `${loadedSets.length}개 단원 통합 학습`),
       mode,
       items: pool,
@@ -1420,11 +1500,15 @@
       elapsedSec: 0,
       answers: {},
       examSubmitted: false,
+      completed: false,
+      created_at: nowKstIso(),
     });
   }
 
   function beginQuizSession(sessionObj) {
     stopTimer();
+    if (!sessionObj.id) sessionObj.id = makeSessionId();
+    if (!sessionObj.created_at) sessionObj.created_at = nowKstIso();
     state.quiz = sessionObj;
     state.view = "quiz";
     state.navOpen = false;
@@ -1453,24 +1537,74 @@
     }
   }
 
-  async function persistActiveSession() {
-    if (!state.quiz) return;
-    const compact = {
-      title: state.quiz.title,
-      mode: state.quiz.mode,
-      index: state.quiz.index,
-      elapsedSec: state.quiz.elapsedSec,
-      examSubmitted: state.quiz.examSubmitted,
-      items: state.quiz.items.map((it) => ({ set_id: it.set_id, question_id: it.question.id })),
-      answers: state.quiz.answers,
+  function buildCompactSession(quizObj, { markCompleted = false } = {}) {
+    const nowIso = nowKstIso();
+    const id = quizObj.id || makeSessionId();
+    quizObj.id = id;
+    return {
+      id,
+      title: quizObj.title,
+      mode: quizObj.mode,
+      index: quizObj.index,
+      elapsedSec: quizObj.elapsedSec || 0,
+      examSubmitted: Boolean(quizObj.examSubmitted),
+      completed: Boolean(markCompleted || quizObj.completed),
+      answeredCount: countAnsweredInSession(quizObj.answers),
+      created_at: quizObj.created_at || nowIso,
+      updated_at: nowIso,
+      items: quizObj.items.map((it) => ({ set_id: it.set_id, question_id: it.question.id })),
+      answers: quizObj.answers || {},
     };
-    state.progress.sessions.active = compact;
-    await persistProgressSession({ active: compact });
   }
 
-  async function resumeSavedSession() {
-    const saved = state.progress.sessions?.active;
+  function upsertIntoSavedSessions(compact) {
+    if (!state.progress.settings) state.progress.settings = {};
+    const existing = getSavedSessions().filter((s) => s.id !== compact.id);
+    const updated = [compact, ...existing].slice(0, MAX_SAVED_SESSIONS);
+    const delIds = (state.progress.settings.deleted_session_ids || []).filter((id) => id !== compact.id);
+    state.progress.settings.saved_sessions = updated;
+    state.progress.settings.deleted_session_ids = delIds;
+    return { saved_sessions: updated, deleted_session_ids: delIds };
+  }
+
+  async function persistActiveSession() {
+    if (!state.quiz) return;
+    const compact = buildCompactSession(state.quiz);
+    const { saved_sessions, deleted_session_ids } = upsertIntoSavedSessions(compact);
+    state.progress.sessions.active = compact;
+    await persistProgressSession({
+      active: compact,
+      settings: { saved_sessions, deleted_session_ids },
+    });
+  }
+
+  async function deleteSavedSession(sessionId) {
+    if (!state.progress.settings) state.progress.settings = {};
+    const nextList = getSavedSessions().filter((s) => s.id !== sessionId);
+    const delIds = [...new Set([...(state.progress.settings.deleted_session_ids || []), String(sessionId)])].slice(-40);
+    state.progress.settings.saved_sessions = nextList;
+    state.progress.settings.deleted_session_ids = delIds;
+
+    let nextActive = state.progress.sessions?.active || null;
+    if (nextActive && String(nextActive.id || "sess_legacy_active") === String(sessionId)) {
+      nextActive = nextList.find((s) => !s.completed) || null;
+      state.progress.sessions.active = nextActive;
+    }
+    await persistProgressSession({
+      active: nextActive,
+      settings: { saved_sessions: nextList, deleted_session_ids: delIds },
+    });
+    if (state.runtimeMode === "cloud") flushOutbox({ silent: true });
+    render();
+  }
+
+  async function resumeSavedSession(sessionId = null, { restart = false } = {}) {
+    const list = getSavedSessions();
+    const saved = sessionId
+      ? list.find((s) => s.id === sessionId)
+      : (list[0] || state.progress.sessions?.active);
     if (!saved || !saved.items?.length) return;
+
     const setIds = [...new Set(saved.items.map((it) => it.set_id))];
     await ensureSetsLoaded(setIds);
     const hydrated = [];
@@ -1492,13 +1626,16 @@
       return;
     }
     beginQuizSession({
+      id: saved.id || makeSessionId(),
       title: saved.title || "이어 풀기",
       mode: saved.mode || "study",
       items: hydrated,
-      index: Math.min(saved.index || 0, hydrated.length - 1),
-      elapsedSec: saved.elapsedSec || 0,
-      answers: saved.answers || {},
-      examSubmitted: Boolean(saved.examSubmitted),
+      index: restart ? 0 : Math.min(saved.index || 0, hydrated.length - 1),
+      elapsedSec: restart ? 0 : (saved.elapsedSec || 0),
+      answers: restart ? {} : JSON.parse(JSON.stringify(saved.answers || {})),
+      examSubmitted: restart ? false : Boolean(saved.examSubmitted),
+      completed: restart ? false : Boolean(saved.completed),
+      created_at: saved.created_at || nowKstIso(),
     });
   }
 
@@ -1919,8 +2056,38 @@
       ? state.sets.filter((s) => !state.cachedSetIds.has(s.set_id)).length
       : 0;
 
-    const activeSaved = state.progress.sessions?.active;
-    const hasActiveSaved = Boolean(activeSaved?.items?.length);
+    const savedSessions = getSavedSessions();
+    const subjectCounts = {};
+    for (const s of state.sets) subjectCounts[s.subject] = (subjectCounts[s.subject] || 0) + 1;
+    const allFilteredSelected = filteredSets.length > 0 && filteredSets.every((s) => state.selectedSetIds.has(s.set_id));
+    const effectiveLimit = state.composer.limit > 0 && state.composer.section === "ALL"
+      ? Math.min(matchedCount, state.composer.limit)
+      : matchedCount;
+
+    const renderStageBlock = (s, st) => `
+      <div class="stage-strip">
+        ${[1, 2, 3].map((stageNum) => {
+          const b = st.stageStats[stageNum];
+          const pct = b.total ? Math.round((b.mastered / b.total) * 100) : 0;
+          return `
+            <button class="stage-box s${stageNum}" data-quick-set="${esc(s.set_id)}" data-quick-stage="${stageNum}" type="button" title="${STAGE_NAMES[stageNum]} 바로 시작">
+              <div class="stage-box-top">
+                <span>${STAGE_NAMES[stageNum]}</span>
+                <span class="tabular">${pct}%</span>
+              </div>
+              <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+              <div class="stage-box-foot">정답 ${b.mastered} / ${b.total}문항${b.wrong ? ` · 오답 ${b.wrong}` : ""}</div>
+            </button>`;
+        }).join("")}
+      </div>
+      <div class="set-card-actions">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-subtle btn-sm" data-quick-all="${esc(s.set_id)}" type="button">1~3단계 전체 풀기</button>
+          ${st.wrong > 0 ? `<button class="btn btn-danger-soft btn-sm" data-quick-wrong="${esc(s.set_id)}" type="button">오답만 (${st.wrong})</button>` : ""}
+          <a class="btn btn-obs btn-sm" href="${esc(obsidianUri(s.source_note))}">Obsidian 원문</a>
+        </div>
+        ${st.wrong > 0 ? `<button class="btn btn-outline btn-sm" data-export-set="${esc(s.set_id)}" type="button">오답노트 .md 내보내기</button>` : ""}
+      </div>`;
 
     root.innerHTML = `
       <header class="compendium-masthead">
@@ -1949,17 +2116,47 @@
         </div>
       </header>
 
-      ${hasActiveSaved ? `
-        <div class="resume-strip">
-          <div class="resume-strip-meta">
-            <span class="resume-strip-kicker">IN-PROGRESS SESSION</span>
-            <span class="resume-strip-title">${esc(activeSaved.title || "진행 중인 학습")} · ${(activeSaved.index || 0) + 1} / ${activeSaved.items.length}문항</span>
+      ${savedSessions.length > 0 ? `
+        <section class="saved-sessions-panel">
+          <div class="saved-sessions-head">
+            <div class="saved-sessions-head-left">
+              <span class="resume-strip-kicker">SAVED SESSIONS</span>
+              <strong>최근 만든 세션 <span class="num-font">(${savedSessions.length} / ${MAX_SAVED_SESSIONS})</span></strong>
+            </div>
+            <button id="toggleSessionsPanelBtn" class="btn btn-outline btn-sm" type="button">
+              ${state.sessionsCollapsed ? "펼치기 ▾" : "접기 ▴"}
+            </button>
           </div>
-          <div style="display:flex;gap:6px;flex-shrink:0;">
-            <button id="dashResumeBtn" class="btn btn-primary btn-sm" type="button">이어 풀기 →</button>
-            <button id="dashDiscardResumeBtn" class="btn btn-outline btn-sm" type="button">닫기</button>
-          </div>
-        </div>
+          ${!state.sessionsCollapsed ? `
+            <div class="saved-sessions-list">
+              ${savedSessions.map((sess) => {
+                const totalLen = sess.items.length;
+                const curQ = Math.min((sess.index || 0) + 1, totalLen);
+                const answered = sess.answeredCount ?? countAnsweredInSession(sess.answers);
+                const isDone = Boolean(sess.completed);
+                return `
+                  <div class="saved-session-row ${isDone ? "is-done" : ""}">
+                    <div class="saved-session-info">
+                      <div class="saved-session-title-line">
+                        <span class="pill ${isDone ? "pill-correct" : "pill-s2"}">${isDone ? "완료" : `Q${curQ}/${totalLen}`}</span>
+                        <span class="pill pill-neutral">${sess.mode === "exam" ? "시험" : "학습"}</span>
+                        <span class="saved-session-title">${esc(sess.title || "학습 세션")}</span>
+                      </div>
+                      <div class="saved-session-sub">
+                        풀이 ${answered}/${totalLen}문항 · ${esc(formatShortTime(sess.updated_at || sess.created_at))}
+                      </div>
+                    </div>
+                    <div class="saved-session-actions">
+                      ${isDone
+                        ? `<button class="btn btn-subtle btn-sm" data-restart-sess="${esc(sess.id)}" type="button">다시 풀기</button>
+                           <button class="btn btn-outline btn-sm" data-resume-sess="${esc(sess.id)}" type="button">복습</button>`
+                        : `<button class="btn btn-primary btn-sm" data-resume-sess="${esc(sess.id)}" type="button">이어 풀기 →</button>`}
+                      <button class="sess-del-btn" data-del-sess="${esc(sess.id)}" type="button" title="세션 기록 삭제" aria-label="세션 삭제">×</button>
+                    </div>
+                  </div>`;
+              }).join("")}
+            </div>` : ""}
+        </section>
       ` : ""}
 
       ${state.runtimeMode === "cloud" && (!state.online || uncachedCnt > 0) ? `
@@ -1975,82 +2172,110 @@
         </div>
       ` : ""}
 
-      <div class="dashboard-grid">
+      <div class="dashboard-grid ${selectedList.length > 0 ? "has-mobile-bar" : ""}">
         <div>
           <div class="toolbar-row">
             <div class="chip-group">
               ${subjects.map((subj) => `
                 <button class="chip ${state.filterSubject === subj ? "is-active" : ""}" data-subj="${esc(subj)}" type="button">
-                  ${subj === "ALL" ? "전체 과목" : esc(subj)}
+                  ${subj === "ALL" ? `전체 (${state.sets.length})` : `${esc(subj)} (${subjectCounts[subj] || 0})`}
                 </button>`).join("")}
             </div>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <input id="searchInput" class="search-input" type="search" placeholder="단원명·폴더 검색..." value="${esc(state.searchQuery)}" />
-              <button id="selectAllFilteredBtn" class="btn btn-outline btn-sm" type="button">표시된 단원 모두 선택</button>
+            <div class="view-mode-switch" role="group" aria-label="단원 보기 방식">
+              <button class="view-mode-btn ${state.unitViewMode === "compact" ? "is-active" : ""}" data-unit-view="compact" type="button">간편 선택</button>
+              <button class="view-mode-btn ${state.unitViewMode === "detail" ? "is-active" : ""}" data-unit-view="detail" type="button">상세 카드</button>
             </div>
           </div>
 
-          <div class="sets-list">
-            ${filteredSets.map((s) => {
-              const st = perSetStats.get(s.set_id);
-              const checked = state.selectedSetIds.has(s.set_id);
-              const isCached = state.runtimeMode === "local" || state.cachedSetIds.has(s.set_id);
-              return `
-                <article class="set-card ${checked ? "is-selected" : ""}" data-set-id="${esc(s.set_id)}">
-                  <div class="set-card-head">
-                    <div class="set-card-title-wrap">
-                      <input class="set-checkbox" type="checkbox" data-check-set="${esc(s.set_id)}" ${checked ? "checked" : ""} aria-label="${esc(s.title)} 선택" />
-                      <div>
-                        <div class="set-path">${esc(s.subpath)}${state.runtimeMode === "cloud" && isCached ? " · 오프라인 저장됨" : ""}</div>
-                        <h3 class="set-title">${esc(s.title)}</h3>
+          <div class="toolbar-row toolbar-row-sub">
+            <input id="searchInput" class="search-input" type="search" placeholder="단원명·폴더 빠른 검색..." value="${esc(state.searchQuery)}" />
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button id="selectAllFilteredBtn" class="btn btn-outline btn-sm" type="button">
+                ${allFilteredSelected ? "표시 단원 전체 해제" : "표시 단원 전체 선택"}
+              </button>
+              ${state.selectedSetIds.size > 0
+                ? `<button id="clearSelectionBtn" class="btn btn-outline btn-sm" type="button">선택 초기화 (${state.selectedSetIds.size})</button>`
+                : ""}
+            </div>
+          </div>
+
+          ${state.unitViewMode === "compact" ? `
+            <div class="unit-compact-list">
+              ${filteredSets.map((s) => {
+                const st = perSetStats.get(s.set_id);
+                const checked = state.selectedSetIds.has(s.set_id);
+                const expanded = state.expandedUnitIds.has(s.set_id);
+                const pct = st.total ? Math.round((st.mastered / st.total) * 100) : 0;
+                return `
+                  <div class="unit-row-wrap ${checked ? "is-selected" : ""}">
+                    <div class="unit-row" data-toggle-unit="${esc(s.set_id)}" role="checkbox" aria-checked="${checked ? "true" : "false"}" tabindex="0">
+                      <span class="unit-check-box ${checked ? "is-checked" : ""}" aria-hidden="true">${checked ? "✓" : ""}</span>
+                      <div class="unit-row-main">
+                        <div class="unit-row-title">${esc(s.title)}</div>
+                        <div class="unit-row-sub">
+                          <span>${esc(s.subpath)}</span>
+                          <span class="tabular">· ${st.total}문항</span>
+                          <span class="tabular">· ${pct}%</span>
+                          ${st.wrong > 0 ? `<span class="unit-wrong-tag tabular">· 오답 ${st.wrong}</span>` : ""}
+                        </div>
+                      </div>
+                      <button class="unit-expand-btn ${expanded ? "is-open" : ""}" data-expand-unit="${esc(s.set_id)}" type="button" title="1~3단계 상세 펼치기" aria-label="상세 펼치기">
+                        ${expanded ? "▾" : "▸"}
+                      </button>
+                    </div>
+                    ${expanded ? `<div class="unit-row-drawer">${renderStageBlock(s, st)}</div>` : ""}
+                  </div>`;
+              }).join("")}
+            </div>
+          ` : `
+            <div class="sets-list">
+              ${filteredSets.map((s) => {
+                const st = perSetStats.get(s.set_id);
+                const checked = state.selectedSetIds.has(s.set_id);
+                const isCached = state.runtimeMode === "local" || state.cachedSetIds.has(s.set_id);
+                return `
+                  <article class="set-card ${checked ? "is-selected" : ""}" data-set-id="${esc(s.set_id)}">
+                    <div class="set-card-head">
+                      <div class="set-card-title-wrap" data-toggle-unit="${esc(s.set_id)}" style="cursor:pointer;">
+                        <input class="set-checkbox" type="checkbox" data-check-set="${esc(s.set_id)}" ${checked ? "checked" : ""} aria-label="${esc(s.title)} 선택" />
+                        <div>
+                          <div class="set-path">${esc(s.subpath)}${state.runtimeMode === "cloud" && isCached ? " · 오프라인 저장됨" : ""}</div>
+                          <h3 class="set-title">${esc(s.title)}</h3>
+                        </div>
+                      </div>
+                      <div class="set-meta-pills">
+                        <span class="pill pill-neutral tabular">총 ${st.total}문항</span>
+                        ${st.due > 0 ? `<span class="pill pill-s2 tabular">복습 ${st.due}</span>` : ""}
+                        ${st.wrong > 0 ? `<span class="pill pill-wrong tabular">오답 ${st.wrong}</span>` : ""}
                       </div>
                     </div>
-                    <div class="set-meta-pills">
-                      <span class="pill pill-neutral tabular">총 ${st.total}문항</span>
-                      ${st.due > 0 ? `<span class="pill pill-s2 tabular">복습 ${st.due}</span>` : ""}
-                      ${st.wrong > 0 ? `<span class="pill pill-wrong tabular">오답 ${st.wrong}</span>` : ""}
-                    </div>
-                  </div>
-
-                  <div class="stage-strip">
-                    ${[1, 2, 3].map((stageNum) => {
-                      const b = st.stageStats[stageNum];
-                      const pct = b.total ? Math.round((b.mastered / b.total) * 100) : 0;
-                      return `
-                        <button class="stage-box s${stageNum}" data-quick-set="${esc(s.set_id)}" data-quick-stage="${stageNum}" type="button" title="${STAGE_NAMES[stageNum]} 바로 시작">
-                          <div class="stage-box-top">
-                            <span>${STAGE_NAMES[stageNum]}</span>
-                            <span class="tabular">${pct}%</span>
-                          </div>
-                          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-                          <div class="stage-box-foot">정답 ${b.mastered} / ${b.total}문항${b.wrong ? ` · 오답 ${b.wrong}` : ""}</div>
-                        </button>`;
-                    }).join("")}
-                  </div>
-
-                  <div class="set-card-actions">
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                      <button class="btn btn-subtle btn-sm" data-quick-all="${esc(s.set_id)}" type="button">1~3단계 전체 풀기</button>
-                      ${st.wrong > 0 ? `<button class="btn btn-danger-soft btn-sm" data-quick-wrong="${esc(s.set_id)}" type="button">오답만 (${st.wrong})</button>` : ""}
-                      <a class="btn btn-outline btn-sm" href="${esc(obsidianUri(s.source_note))}">Obsidian 원문</a>
-                    </div>
-                    ${st.wrong > 0 ? `<button class="btn btn-outline btn-sm" data-export-set="${esc(s.set_id)}" type="button">오답노트 .md 내보내기</button>` : ""}
-                  </div>
-                </article>`;
-            }).join("")}
-          </div>
+                    ${renderStageBlock(s, st)}
+                  </article>`;
+              }).join("")}
+            </div>
+          `}
         </div>
 
         <!-- Sticky Session Composer -->
-        <aside class="composer-card">
+        <aside id="composerCard" class="composer-card">
           <h2>맞춤 학습 세션 구성</h2>
           <p class="composer-desc">
             ${selectedList.length === 0
-              ? "단원을 1개 이상 체크하세요."
+              ? "단원을 1개 이상 선택하세요."
               : selectedList.length === 1
                 ? `선택됨: ${esc(selectedList[0].title)}`
                 : `선택됨: ${selectedList.length}개 단원 혼합 출제`}
           </p>
+
+          ${selectedList.length > 0 ? `
+            <div class="selected-chips-wrap">
+              ${selectedList.map((s) => `
+                <button class="selected-unit-chip" data-unselect-set="${esc(s.set_id)}" type="button" title="클릭해 선택 해제">
+                  <span>${esc(s.title)}</span>
+                  <span aria-hidden="true">×</span>
+                </button>`).join("")}
+            </div>
+          ` : ""}
 
           <div class="form-block">
             <span class="form-label">단계 선택 (자유 조합)</span>
@@ -2121,14 +2346,37 @@
           </div>
         </aside>
       </div>
+
+      ${selectedList.length > 0 ? `
+        <div class="mobile-selection-bar" role="region" aria-label="선택 단원 빠른 시작">
+          <div class="mob-sel-info">
+            <strong>${selectedList.length}개 단원 선택</strong>
+            <span class="tabular">${state.composer.section === "ALL" ? `출제 ${effectiveLimit}문항` : "소단원 필터"}</span>
+          </div>
+          <div class="mob-sel-actions">
+            <button id="mobJumpComposerBtn" class="btn btn-outline btn-sm" type="button">조건 설정</button>
+            <button id="mobQuickStartBtn" class="btn btn-primary btn-sm" type="button">바로 시작 →</button>
+          </div>
+        </div>
+      ` : ""}
     `;
 
-    $("#dashResumeBtn", root)?.addEventListener("click", resumeSavedSession);
-    $("#dashDiscardResumeBtn", root)?.addEventListener("click", async () => {
-      state.progress.sessions.active = null;
-      await persistProgressSession({ active: null });
+    $("#toggleSessionsPanelBtn", root)?.addEventListener("click", () => {
+      state.sessionsCollapsed = !state.sessionsCollapsed;
       render();
     });
+
+    $$("[data-resume-sess]", root).forEach((btn) =>
+      btn.addEventListener("click", () => resumeSavedSession(btn.dataset.resumeSess, { restart: false }))
+    );
+
+    $$("[data-restart-sess]", root).forEach((btn) =>
+      btn.addEventListener("click", () => resumeSavedSession(btn.dataset.restartSess, { restart: true }))
+    );
+
+    $$("[data-del-sess]", root).forEach((btn) =>
+      btn.addEventListener("click", () => deleteSavedSession(btn.dataset.delSess))
+    );
 
     $("#dashOfflineSaveBtn", root)?.addEventListener("click", () => {
       state.view = "sync";
@@ -2138,6 +2386,14 @@
     $$(".chip[data-subj]", root).forEach((btn) =>
       btn.addEventListener("click", () => {
         state.filterSubject = btn.dataset.subj;
+        render();
+      })
+    );
+
+    $$("[data-unit-view]", root).forEach((btn) =>
+      btn.addEventListener("click", () => {
+        state.unitViewMode = btn.dataset.unitView === "detail" ? "detail" : "compact";
+        try { localStorage.setItem(UNIT_VIEW_KEY, state.unitViewMode); } catch (_) {}
         render();
       })
     );
@@ -2156,11 +2412,51 @@
     }
 
     $("#selectAllFilteredBtn", root)?.addEventListener("click", () => {
-      const allSelected = filteredSets.every((s) => state.selectedSetIds.has(s.set_id));
-      if (allSelected) filteredSets.forEach((s) => state.selectedSetIds.delete(s.set_id));
+      if (allFilteredSelected) filteredSets.forEach((s) => state.selectedSetIds.delete(s.set_id));
       else filteredSets.forEach((s) => state.selectedSetIds.add(s.set_id));
       render();
     });
+
+    $("#clearSelectionBtn", root)?.addEventListener("click", () => {
+      state.selectedSetIds.clear();
+      render();
+    });
+
+    const toggleUnitId = (id) => {
+      if (state.selectedSetIds.has(id)) state.selectedSetIds.delete(id);
+      else state.selectedSetIds.add(id);
+      render();
+    };
+
+    $$("[data-toggle-unit]", root).forEach((el) => {
+      el.addEventListener("click", (e) => {
+        if (e.target.closest("[data-expand-unit]") || e.target.closest("[data-check-set]")) return;
+        toggleUnitId(el.dataset.toggleUnit);
+      });
+      el.addEventListener("keydown", (e) => {
+        if (e.key === " " || e.key === "Enter") {
+          e.preventDefault();
+          toggleUnitId(el.dataset.toggleUnit);
+        }
+      });
+    });
+
+    $$("[data-expand-unit]", root).forEach((btn) =>
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.expandUnit;
+        if (state.expandedUnitIds.has(id)) state.expandedUnitIds.delete(id);
+        else state.expandedUnitIds.add(id);
+        render();
+      })
+    );
+
+    $$("[data-unselect-set]", root).forEach((btn) =>
+      btn.addEventListener("click", () => {
+        state.selectedSetIds.delete(btn.dataset.unselectSet);
+        render();
+      })
+    );
 
     $$("[data-check-set]", root).forEach((cb) =>
       cb.addEventListener("change", () => {
@@ -2170,6 +2466,22 @@
         render();
       })
     );
+
+    $("#mobJumpComposerBtn", root)?.addEventListener("click", () => {
+      $("#composerCard", root)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+
+    $("#mobQuickStartBtn", root)?.addEventListener("click", () => {
+      startSessionFromOptions({
+        setIds: [...state.selectedSetIds],
+        stages: new Set(state.composer.stages),
+        status: state.composer.status,
+        section: state.composer.section,
+        limit: state.composer.limit,
+        shuffle: state.composer.shuffle,
+        mode: state.composer.mode,
+      });
+    });
 
     $$("[data-quick-set]", root).forEach((btn) =>
       btn.addEventListener("click", () => {
@@ -2778,8 +3090,9 @@
       quiz.answers[idx] = { ...(quiz.answers[idx] || {}), ...patch };
     };
 
-    $("#exitQuizBtn", root)?.addEventListener("click", () => {
-      persistActiveSession();
+    $("#exitQuizBtn", root)?.addEventListener("click", async () => {
+      await persistActiveSession();
+      if (state.runtimeMode === "cloud") flushOutbox({ silent: true });
       stopTimer();
       state.view = "dashboard";
       render();
@@ -3049,9 +3362,13 @@
       else if (r === "partial") p++;
       else w++;
     }
+    state.quiz.completed = true;
+    const completedCompact = buildCompactSession(quiz, { markCompleted: true });
+    const { saved_sessions, deleted_session_ids } = upsertIntoSavedSessions(completedCompact);
     state.progress.sessions.active = null;
     await persistProgressSession({
       active: null,
+      settings: { saved_sessions, deleted_session_ids },
       log_completed: {
         title: quiz.title,
         mode: quiz.mode,
