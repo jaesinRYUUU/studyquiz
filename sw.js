@@ -1,10 +1,10 @@
-/* StudyQuiz PWA Service Worker v4 — Relative-path safe (Local & GitHub Pages) */
-const CACHE_NAME = "studyquiz-shell-v4";
+/* StudyQuiz PWA Service Worker v6 — Relative-path safe (Local & GitHub Pages) */
+const CACHE_NAME = "studyquiz-shell-v6";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=4",
-  "./app.js?v=4",
+  "./styles.css?v=6",
+  "./app.js?v=6",
   "./manifest.json?v=2",
   "./icons/icon-192.png?v=2",
   "./icons/icon-512.png?v=2",

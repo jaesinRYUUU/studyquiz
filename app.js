@@ -164,6 +164,15 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+  const ICONS = {
+    check: `<svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
+    x: `<svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+    chevronRight: `<svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`,
+    bookmark: `<svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>`,
+    bookmarkFilled: `<svg class="btn-ico" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>`,
+    external: `<svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+  };
+
   /* ---------- Utilities ---------- */
   function esc(str) {
     return String(str ?? "")
@@ -1666,7 +1675,7 @@
       root.innerHTML = `
         <div class="sync-shell">
           <div class="setup-card">
-            <h2>☁️ Google Drive 동기화 (맥북 로컬 허브)</h2>
+            <h2>Google Drive 동기화 (맥북 로컬 허브)</h2>
             <p class="setup-sub">맥북의 문제 세트·이미지·풀이 기록을 내 Google Drive와 양방향 동기화해 아이폰 PWA 앱에서 그대로 풀 수 있습니다.</p>
             ${info?.configured ? `
               <div class="kv-grid">
@@ -1722,13 +1731,13 @@
       root.innerHTML = `
         <div class="setup-shell">
           <div class="setup-card">
-            <h2>☁️ 내 Google Drive 연결</h2>
+            <h2>Google Drive 연결</h2>
             <p class="setup-sub">이 앱은 문제 데이터가 없는 빈 껍데기 PWA입니다. 본인 Google Drive의 Apps Script 연결 코드를 한 번 입력하면 모든 문제·이미지·SRS 기록이 안전하게 동기화됩니다.</p>
 
             ${isMobileDevice && !isStandalonePwa ? `
               <div class="ios-tip-banner">
-                <strong>📱 아이폰 꿀팁 (꼭 먼저 해주세요!)</strong><br/>
-                지금 Safari 하단 <strong>공유 버튼(↑) → "홈 화면에 추가"</strong>를 먼저 누른 뒤, 홈 화면에 생긴 <strong>StudyQuiz 아이콘</strong>을 열어서 연결 코드를 붙여넣으세요!<br/>
+                <strong>아이폰 홈 화면 앱 안내</strong><br/>
+                Safari 하단 <strong>공유 버튼 → "홈 화면에 추가"</strong>를 먼저 누른 뒤, 홈 화면에 생긴 <strong>StudyQuiz 아이콘</strong>을 열어서 연결 코드를 붙여넣으세요.<br/>
                 <span style="font-size:12.5px;color:var(--ink-2);">(iOS는 Safari 탭과 홈 화면 앱의 저장소가 분리되어 있습니다.)</span>
               </div>
             ` : ""}
@@ -1805,7 +1814,7 @@
     root.innerHTML = `
       <div class="sync-shell">
         <div class="setup-card">
-          <h2>☁️ Google Drive 동기화 & 오프라인 저장</h2>
+          <h2>Google Drive 동기화 & 오프라인 저장</h2>
           <p class="setup-sub">문제와 풀이 기록은 모두 내 Google Drive(<code>StudyQuiz</code> 폴더)에 저장되며, 오프라인으로 내려받으면 비행기 모드에서도 풀 수 있습니다.</p>
 
           <div class="kv-grid">
@@ -2092,9 +2101,8 @@
     root.innerHTML = `
       <header class="compendium-masthead">
         <div class="masthead-left">
-          <div class="doc-kicker">MEDICAL CLERKSHIP QUIZ COMPENDIUM</div>
-          <h1 class="doc-title">StudyQuiz 통합 문항 은행</h1>
-          <p class="doc-subtitle">${state.sets.length}개 정리본 · ${subjects.length - 1}개 과목 · 1단계 기초 → 2단계 임상 증례 → 3단계 백지 인출</p>
+          <h1 class="doc-title">통합 문항 은행</h1>
+          <p class="doc-subtitle">${state.sets.length}개 단원 · ${subjects.length - 1}개 과목</p>
         </div>
         <div class="masthead-stats">
           <div class="mstat">
@@ -2120,11 +2128,11 @@
         <section class="saved-sessions-panel">
           <div class="saved-sessions-head">
             <div class="saved-sessions-head-left">
-              <span class="resume-strip-kicker">SAVED SESSIONS</span>
-              <strong>최근 만든 세션 <span class="num-font">(${savedSessions.length} / ${MAX_SAVED_SESSIONS})</span></strong>
+              <strong>최근 세션</strong>
+              <span class="saved-sessions-count">${savedSessions.length} / ${MAX_SAVED_SESSIONS}</span>
             </div>
             <button id="toggleSessionsPanelBtn" class="btn btn-outline btn-sm" type="button">
-              ${state.sessionsCollapsed ? "펼치기 ▾" : "접기 ▴"}
+              ${state.sessionsCollapsed ? "펼치기" : "접기"}
             </button>
           </div>
           ${!state.sessionsCollapsed ? `
@@ -2150,8 +2158,8 @@
                       ${isDone
                         ? `<button class="btn btn-subtle btn-sm" data-restart-sess="${esc(sess.id)}" type="button">다시 풀기</button>
                            <button class="btn btn-outline btn-sm" data-resume-sess="${esc(sess.id)}" type="button">복습</button>`
-                        : `<button class="btn btn-primary btn-sm" data-resume-sess="${esc(sess.id)}" type="button">이어 풀기 →</button>`}
-                      <button class="sess-del-btn" data-del-sess="${esc(sess.id)}" type="button" title="세션 기록 삭제" aria-label="세션 삭제">×</button>
+                        : `<button class="btn btn-primary btn-sm" data-resume-sess="${esc(sess.id)}" type="button">이어 풀기</button>`}
+                      <button class="sess-del-btn" data-del-sess="${esc(sess.id)}" type="button" title="세션 삭제" aria-label="세션 삭제">${ICONS.x}</button>
                     </div>
                   </div>`;
               }).join("")}
@@ -2209,7 +2217,7 @@
                 return `
                   <div class="unit-row-wrap ${checked ? "is-selected" : ""}">
                     <div class="unit-row" data-toggle-unit="${esc(s.set_id)}" role="checkbox" aria-checked="${checked ? "true" : "false"}" tabindex="0">
-                      <span class="unit-check-box ${checked ? "is-checked" : ""}" aria-hidden="true">${checked ? "✓" : ""}</span>
+                      <span class="unit-check-box ${checked ? "is-checked" : ""}" aria-hidden="true">${checked ? ICONS.check : ""}</span>
                       <div class="unit-row-main">
                         <div class="unit-row-title">${esc(s.title)}</div>
                         <div class="unit-row-sub">
@@ -2220,7 +2228,7 @@
                         </div>
                       </div>
                       <button class="unit-expand-btn ${expanded ? "is-open" : ""}" data-expand-unit="${esc(s.set_id)}" type="button" title="1~3단계 상세 펼치기" aria-label="상세 펼치기">
-                        ${expanded ? "▾" : "▸"}
+                        ${ICONS.chevronRight}
                       </button>
                     </div>
                     ${expanded ? `<div class="unit-row-drawer">${renderStageBlock(s, st)}</div>` : ""}
@@ -2278,7 +2286,7 @@
           ` : ""}
 
           <div class="form-block">
-            <span class="form-label">단계 선택 (자유 조합)</span>
+            <span class="form-label">단계 선택</span>
             <div class="toggle-grid">
               ${[1, 2, 3].map((st) => `
                 <button class="toggle-pill t-s${st} ${state.composer.stages.has(st) ? "is-active" : ""}" data-comp-stage="${st}" type="button">
@@ -2310,7 +2318,7 @@
           </div>
 
           <div class="form-block">
-            <span class="form-label">세션 문항 수 (초고밀도 분할 풀기)</span>
+            <span class="form-label">문항 수</span>
             <div class="toggle-grid" style="grid-template-columns:repeat(5,1fr);">
               ${[10, 15, 20, 30, 0].map((lim) => `
                 <button class="toggle-pill ${state.composer.limit === lim ? "is-active" : ""}" data-comp-limit="${lim}" type="button">
@@ -2320,14 +2328,14 @@
           </div>
 
           <div class="form-block">
-            <span class="form-label">풀이 모드 & 순서</span>
-            <div class="toggle-grid cols-2" style="margin-bottom:6px;">
-              <button class="toggle-pill ${state.composer.mode === "study" ? "is-active" : ""}" data-comp-mode="study" type="button">학습 모드 (즉시 해설)</button>
-              <button class="toggle-pill ${state.composer.mode === "exam" ? "is-active" : ""}" data-comp-mode="exam" type="button">시험 모드 (일괄 채점)</button>
+            <span class="form-label">풀이 모드</span>
+            <div class="toggle-grid cols-2" style="margin-bottom:8px;">
+              <button class="toggle-pill ${state.composer.mode === "study" ? "is-active" : ""}" data-comp-mode="study" type="button">학습 모드</button>
+              <button class="toggle-pill ${state.composer.mode === "exam" ? "is-active" : ""}" data-comp-mode="exam" type="button">시험 모드</button>
             </div>
             <label style="display:flex;align-items:center;gap:7px;font-size:13px;color:var(--ink-2);cursor:pointer;">
               <input id="compShuffle" type="checkbox" ${state.composer.shuffle ? "checked" : ""} />
-              문항 순서 무작위 섞기 (셔플)
+              문항 순서 섞기
             </label>
           </div>
 
@@ -2845,10 +2853,9 @@
                 <span class="pill pill-s${q.stage}">${STAGE_NAMES[q.stage]}</span>
                 <span class="pill pill-neutral">${esc(TYPE_LABELS[q.type] || q.type)}</span>
               </div>
-              <span class="section-crumb">${esc(item.set_title)} › ${esc(q.source_section)}</span>
             </div>
             <button id="bookmarkBtn" class="bookmark-btn ${progItem.bookmarked ? "is-active" : ""}" type="button">
-              ${progItem.bookmarked ? "★ 북마크" : "☆ 북마크"}
+              ${progItem.bookmarked ? `${ICONS.bookmarkFilled} 북마크` : `${ICONS.bookmark} 북마크`}
             </button>
           </div>
 
@@ -2925,7 +2932,7 @@
                   <span class="choice-num">${ci + 1}</span>
                   <span>${esc(ch)}</span>
                 </button>
-                ${!isRevealed ? `<button class="choice-elim-btn" data-elim="${ci}" type="button" title="선지 소거 토글">✕</button>` : ""}
+                ${!isRevealed ? `<button class="choice-elim-btn" data-elim="${ci}" type="button" title="선지 소거 토글" aria-label="선지 소거">${ICONS.x}</button>` : ""}
               </div>`;
           }).join("")}
         </div>`;
@@ -3029,9 +3036,14 @@
     const keyAnsText = q.type !== "essay" ? formatCorrectAnswerText(q) : "";
     return `
       <section class="explanation-box">
+        <div class="expl-origin">
+          <span class="expl-origin-label">출제 단원</span>
+          <span class="expl-origin-path">${esc(item.set_title)}${q.source_section ? ` › <strong>${esc(q.source_section)}</strong>` : ""}</span>
+        </div>
+
         ${keyAnsText ? `
           <div class="ans-box">
-            <div class="ans-cat">KEY ANSWER · 정답</div>
+            <div class="ans-cat">정답</div>
             <div class="ans-main">${esc(keyAnsText)}</div>
           </div>` : ""}
 
@@ -3064,16 +3076,13 @@
           </div>` : ""}
 
         ${item.source_note ? `
-          <div class="obs-box">
-            <div class="obs-header">
-              <span class="obs-badge">OBSIDIAN</span>
-              <span class="obs-sub">${esc(q.source_section || "정리본 원문")}</span>
-            </div>
-            <a class="obs-item" href="${esc(obsidianUri(item.source_note))}">
-              <span>${esc(item.source_note.replace(/\.md$/, ""))}</span>
-              <span style="flex-shrink:0;">열기 ↗</span>
-            </a>
-          </div>` : ""}
+          <a class="obs-link-row" href="${esc(obsidianUri(item.source_note))}">
+            <span class="obs-link-left">
+              <span class="obs-badge">Obsidian</span>
+              <span class="obs-link-path">${esc(item.source_note.replace(/\.md$/, ""))}</span>
+            </span>
+            <span class="obs-link-go">원문 열기 ${ICONS.external}</span>
+          </a>` : ""}
 
         <div class="memo-row">
           <input id="memoInput" class="memo-input" type="text" placeholder="이 문항에 대한 나만의 암기 팁·메모 저장..." value="${esc(progItem.note || "")}" />
